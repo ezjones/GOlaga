@@ -2,17 +2,17 @@
 
 A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true color, a custom differential ANSI renderer, and a 2×4 Unicode Braille sub-pixel FX layer.
 
-![GOlaga title screen](docs/screenshots/title.png)
+![GOlaga terminal demo](docs/screenshots/demo.gif)
 
 ## Screenshots
 
-| Wave Combat & Braille Explosions | Boss Tractor Beam |
+| Title Screen | Wave Combat & Braille Explosions |
 | :---: | :---: |
-| ![GOlaga active gameplay](docs/screenshots/gameplay.png) | ![GOlaga boss tractor beam](docs/screenshots/tractor-beam.png) |
+| ![GOlaga title screen](docs/screenshots/title.png) | ![GOlaga active gameplay](docs/screenshots/gameplay.png) |
 
-| Dual Fighter Mode |
-| :---: |
-| ![GOlaga dual fighter mode](docs/screenshots/dual-fighter.png) |
+| Boss Tractor Beam | Dual Fighter Mode |
+| :---: | :---: |
+| ![GOlaga boss tractor beam](docs/screenshots/tractor-beam.png) | ![GOlaga dual fighter mode](docs/screenshots/dual-fighter.png) |
 
 ## Features
 
