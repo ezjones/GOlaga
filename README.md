@@ -1,6 +1,6 @@
 # GOlaga
 
-A 60 FPS, 24-bit true-color Galaga-inspired arcade shooter for your terminal, written in Go with a custom differential ANSI renderer and a 2×4 Unicode Braille sub-pixel FX layer.
+A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true color, a custom differential ANSI renderer, and a 2×4 Unicode Braille sub-pixel FX layer.
 
 ![GOlaga title screen](docs/screenshots/title.png)
 
