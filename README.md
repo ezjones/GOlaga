@@ -100,3 +100,7 @@ make test
 # or
 go test -v ./...
 ```
+
+## Inspiration
+
+Terminal rendering approach inspired by [OLLIN](https://github.com/CruzCortes/OLLIN).
