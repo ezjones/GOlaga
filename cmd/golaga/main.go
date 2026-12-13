@@ -68,16 +68,23 @@ func runInteractive(debugKeys, enableWin32, mute bool) string {
 		enterSeq += "\x1b[?9001h"
 		leaveSeq = "\x1b[?9001l" + leaveSeq
 	}
-	io.WriteString(os.Stdout, enterSeq)
-	defer io.WriteString(os.Stdout, leaveSeq)
-
 	if debugKeys {
+		io.WriteString(os.Stdout, enterSeq)
+		defer io.WriteString(os.Stdout, leaveSeq)
 		runKeyDebugger()
 		return ""
 	}
 
+	// Enter the alternate screen BEFORE pushing Kitty keyboard flags (\x1b[>11u).
+	// Per the Kitty keyboard protocol spec, main and alternate screens maintain
+	// separate keyboard mode stacks: pushing before \x1b[?1049h leaves the
+	// alternate screen with flags=0 (disabling Kitty key-release events in game).
+	// Defers run LIFO so leaveSeq pops the alt-screen stack before leaving alt screen.
 	scr := screen.Open(os.Stdout)
 	defer scr.Close()
+
+	io.WriteString(os.Stdout, enterSeq)
+	defer io.WriteString(os.Stdout, leaveSeq)
 
 	w, h, err := term.GetSize(os.Stdout.Fd())
 	if err != nil || w <= 0 || h <= 0 {

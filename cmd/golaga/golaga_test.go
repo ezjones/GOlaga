@@ -104,10 +104,26 @@ func TestInputStateSOCDAndLegacyStep(t *testing.T) {
 			t.Fatalf("ship stalled during initial 250ms window at tick %d", i)
 		}
 	}
-	// First OS repeat arrives at 250ms -> switches to continuous cruise.
+	// First OS repeat arrives at 500ms (even after the 260ms tap glide expired) -> switches to continuous cruise.
+	now = now.Add(250 * time.Millisecond)
+	leg.MovePlayer(curX, 1.0/60.0, playerSpeed, vp, now) // let tap glide expire first
 	leg.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoLegacy}, now)
 	if !leg.legacyRepeating {
-		t.Fatal("expected legacyRepeating to activate on OS repeat")
+		t.Fatal("expected legacyRepeating to activate on first OS repeat at 500ms")
+	}
+
+	// Spec-compliant Kitty terminal that omits :1 on press (ESC[D) but emits :3 on release (ESC[1;1:3D):
+	// once a release is observed for that key, subsequent presses without :1 are treated as exact immediately.
+	var omitted InputState
+	omitted.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoLegacy}, now)
+	omitted.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty, HasEventType: true}, now.Add(50*time.Millisecond))
+	omitted.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoLegacy}, now.Add(100*time.Millisecond))
+	if got := omitted.ExactMoveDir(); got != -1 {
+		t.Fatalf("expected exact -1 after release was observed for KeyLeft, got %v", got)
+	}
+	omitted.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty, HasEventType: true}, now.Add(150*time.Millisecond))
+	if got := omitted.ExactMoveDir(); got != 0 {
+		t.Fatalf("expected 0 after release, got %v", got)
 	}
 
 	// Mixed Kitty terminal (arrows send ;1:1/:3 event types, printable keys like 'z' send ESC[122u without event types):

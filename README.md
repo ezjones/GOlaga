@@ -2,6 +2,8 @@
 
 A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true color, a custom differential ANSI renderer, and a 2×4 Unicode Braille sub-pixel FX layer.
 
+**Works over SSH!** Everything renders over standard ANSI escape sequences with zero GUI dependencies and silent audio fallback on headless servers.
+
 ![GOlaga terminal demo](docs/screenshots/demo.gif)
 
 ## Screenshots
@@ -30,6 +32,7 @@ A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true c
   - **SGR Mouse Tracking** for zero-lag horizontal steering and click-to-fire.
   - **Standard Terminal Fallback (`STD`)** with crisp step-nudge gliding and automatic auto-fire so pressing Space never interrupts OS key repeat.
   - Focus-loss reporting (`?1004h`) to release held keys when switching windows, plus optional Win32 Input Mode (`-win32`).
+- **Title-Screen Self-Updater** — Checks GitHub Releases asynchronously on startup, displays a banner when a newer release is available, and lets you press `G` to download, SHA-256 verify, atomically swap the binary, and relaunch.
 - **Adaptive Arcade Viewport** — Preserves an authentic arcade playfield aspect ratio across terminal sizes, framed by a 3-layer twinkling parallax starfield.
 
 ## Install
@@ -45,7 +48,7 @@ You can override the destination or release tag with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ezjones/GOlaga/main/install.sh | \
-  INSTALL_DIR="$HOME/.local/bin" VERSION="v0.2.0" sh
+  INSTALL_DIR="$HOME/.local/bin" VERSION="v0.2.2" sh
 ```
 
 ### With Go
@@ -85,6 +88,7 @@ go run ./cmd/golaga
 
 | Flag | Description |
 | :--- | :--- |
+| `-version` | Print the installed GOlaga version and exit |
 | `-mute` | Start with sound effects muted |
 | `-debug-keys` | Print decoded terminal key events (protocol, key, phase, raw sequence) and exit on `Q` or `Ctrl+C` |
 | `-win32` | Also request Win32 Input Mode (`?9001h`) |
@@ -99,6 +103,7 @@ go run ./cmd/golaga
 | Toggle auto-fire | `F` |
 | Toggle sound mute | `M` |
 | Launch / Play again | `Enter`, `Space`, `Z`, or **Left click** |
+| Self-update (title screen, when available) | `G` |
 | Pause / Resume | `P` |
 | Restart (paused or Game Over) | `R` |
 | Quit | `Q`, `Esc`, or `Ctrl+C` |
@@ -123,6 +128,7 @@ go run ./cmd/golaga
 | [`cmd/golaga/sprites.go`](cmd/golaga/sprites.go) | Interned 24-bit RGB palette and animated multi-cell Unicode sprites |
 | [`cmd/golaga/input.go`](cmd/golaga/input.go) | Legacy ANSI, Kitty `CSI-u`, Win32 Input Mode, and SGR mouse parser + SOCD input state |
 | [`cmd/golaga/sound.go`](cmd/golaga/sound.go) | Pure-Go polyphonic 8-bit chiptune sound synthesizer and low-latency audio mixer |
+| [`cmd/golaga/updater.go`](cmd/golaga/updater.go) | Async GitHub Releases update check, SHA-256 verification, atomic binary replacement, and relaunch |
 | [`cmd/golaga/golaga_test.go`](cmd/golaga/golaga_test.go) | Tests for input decoding, SOCD & fallback motion, gameplay simulation, and differential rendering |
 | [`internal/screen/screen.go`](internal/screen/screen.go) | Double-buffered differential ANSI terminal screen renderer and style interning |
 

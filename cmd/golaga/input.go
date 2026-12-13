@@ -136,14 +136,16 @@ type InputState struct {
 	Proto InputProto
 
 	// Per-key exact held state: ONLY set by events that explicitly report
-	// event types (HasEventType=true for Kitty, or after a confirmed Win32
-	// PhaseRelease) so keys without release events can NEVER get stuck!
-	exactDown     [keyKindCount]bool
-	win32Released [keyKindCount]bool
-	lastDir       float64 // SOCD last-pressed direction (-1 or +1)
+	// event types (HasEventType=true for Kitty) or for keys that have already
+	// delivered a confirmed PhaseRelease, so keys without release events can
+	// NEVER get stuck!
+	exactDown [keyKindCount]bool
+	released  [keyKindCount]bool
+	lastDir   float64 // SOCD last-pressed direction (-1 or +1)
 
 	// Legacy fallback state (smooth eased initial press + steady repeat cruise).
-	legacyDir       float64   // -1, 0, or +1
+	legacyDir       float64   // active glide direction (-1, 0, or +1)
+	legacyLastDir   float64   // last pressed direction (retained across tap->repeat gap)
 	legacyPressAt   time.Time // timestamp of the most recent move press/repeat
 	legacyHoldUntil time.Time // coast/cruise deadline
 	legacyRepeating bool      // true once OS key-repeat stream is active
@@ -169,7 +171,7 @@ func (in *InputState) isExactEvent(ev KeyEvent) bool {
 	if ev.Proto == ProtoKitty && ev.HasEventType {
 		return true
 	}
-	if ev.Proto == ProtoWin32 && in.win32Released[ev.Kind] {
+	if in.released[ev.Kind] {
 		return true
 	}
 	return false
@@ -212,9 +214,7 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 	}
 
 	if ev.Phase == PhaseRelease {
-		if ev.Proto == ProtoWin32 {
-			in.win32Released[ev.Kind] = true
-		}
+		in.released[ev.Kind] = true
 		in.exactDown[ev.Kind] = false
 		return
 	}
@@ -230,6 +230,7 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 		in.lastDir = -1
 		if exact {
 			in.legacyDir = 0
+			in.legacyLastDir = 0
 			in.legacyHoldUntil = time.Time{}
 			in.legacyRepeating = false
 		} else {
@@ -240,6 +241,7 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 		in.lastDir = 1
 		if exact {
 			in.legacyDir = 0
+			in.legacyLastDir = 0
 			in.legacyHoldUntil = time.Time{}
 			in.legacyRepeating = false
 		} else {
@@ -248,6 +250,7 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 	case KeyDown:
 		// Brake immediately.
 		in.legacyDir = 0
+		in.legacyLastDir = 0
 		in.legacyHoldUntil = time.Time{}
 		in.legacyRepeating = false
 		in.exactDown[KeyLeft] = false
@@ -263,8 +266,9 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 }
 
 func (in *InputState) applyLegacyMove(dir float64, now time.Time) {
-	sameDir := in.legacyDir == dir && !in.legacyPressAt.IsZero() && now.Sub(in.legacyPressAt) <= legacyRepeatGapMax
+	sameDir := in.legacyLastDir == dir && !in.legacyPressAt.IsZero() && now.Sub(in.legacyPressAt) <= legacyRepeatGapMax
 	in.legacyDir = dir
+	in.legacyLastDir = dir
 	in.legacyPressAt = now
 	if sameDir {
 		in.legacyRepeating = true
@@ -360,6 +364,7 @@ func (in *InputState) Clear() {
 	clear(in.exactDown[:])
 	in.lastDir = 0
 	in.legacyDir = 0
+	in.legacyLastDir = 0
 	in.legacyPressAt = time.Time{}
 	in.legacyHoldUntil = time.Time{}
 	in.legacyRepeating = false
