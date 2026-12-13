@@ -1,10 +1,11 @@
 BINARY := bin/golaga
 PKG := ./cmd/golaga
+VERSION ?= dev
 
 .PHONY: build run test fmt vet tidy clean
 
 build:
-	go build -o $(BINARY) $(PKG)
+	go build -ldflags="-X main.version=$(VERSION)" -o $(BINARY) $(PKG)
 
 run: build
 	./$(BINARY)

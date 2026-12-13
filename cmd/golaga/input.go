@@ -22,6 +22,7 @@ const (
 	KeyPause
 	KeyAutoFire
 	KeyMute
+	KeyUpdate
 	KeyRestart
 	KeyQuit
 	KeyMouseMove
@@ -49,6 +50,8 @@ func (k KeyKind) String() string {
 		return "AUTOFIRE"
 	case KeyMute:
 		return "MUTE"
+	case KeyUpdate:
+		return "UPDATE"
 	case KeyRestart:
 		return "RESTART"
 	case KeyQuit:
@@ -112,31 +115,32 @@ func (p InputProto) String() string {
 
 // KeyEvent is one parsed keyboard or mouse event from stdin.
 type KeyEvent struct {
-	Kind   KeyKind
-	Phase  KeyPhase
-	Proto  InputProto
-	MouseX int    // 0-based terminal column (for KeyMouseMove / KeyMouseFire)
-	MouseY int    // 0-based terminal row
-	Raw    string // raw sequence for -debug-keys diagnostics
+	Kind         KeyKind
+	Phase        KeyPhase
+	Proto        InputProto
+	HasEventType bool   // true when the terminal explicitly reported press/repeat/release event types
+	MouseX       int    // 0-based terminal column (for KeyMouseMove / KeyMouseFire)
+	MouseY       int    // 0-based terminal row
+	Raw          string // raw sequence for -debug-keys diagnostics
 }
 
 // InputState tracks active controls with:
-//   - True simultaneous key-down / key-up with SOCD "last-key-wins" when
-//     Kitty protocol confirms event-type reporting (\x1b[?u reply or release)
-//     or Win32 Input Mode delivers PhaseRelease events.
-//   - Smooth eased-glide + continuous repeat-cruise fallback for standard
-//     terminals so holding Left/Right bridges OS key-repeat cleanly without
-//     jarring stop-start stutters or stuck keys.
+//   - True simultaneous key-down / key-up with SOCD "last-key-wins" for keys
+//     whose events explicitly carry event-type reporting (e.g. Kitty ;1:1/:3
+//     on arrows, or Win32 Input Mode after a real release is observed).
+//   - Smooth eased-glide + steady repeat-cruise fallback for keys without
+//     key-release events (e.g. legacy terminals or partial Kitty implementations
+//     that send CSI 122 u without event types for printable keys).
 //   - Seamless SGR mouse movement & click-to-fire support.
 type InputState struct {
 	Proto InputProto
 
-	// Per-key exact state (trusted once Kitty event types are confirmed or
-	// real PhaseRelease events are observed).
-	kittyExact bool
-	down       [keyKindCount]bool
-	hasRelease [keyKindCount]bool
-	lastDir    float64 // SOCD last-pressed direction (-1 or +1)
+	// Per-key exact held state: ONLY set by events that explicitly report
+	// event types (HasEventType=true for Kitty, or after a confirmed Win32
+	// PhaseRelease) so keys without release events can NEVER get stuck!
+	exactDown     [keyKindCount]bool
+	win32Released [keyKindCount]bool
+	lastDir       float64 // SOCD last-pressed direction (-1 or +1)
 
 	// Legacy fallback state (smooth eased initial press + steady repeat cruise).
 	legacyDir       float64   // -1, 0, or +1
@@ -157,8 +161,19 @@ const (
 	legacyTapTotalDur  = 260 * time.Millisecond // total glide (140ms full + 120ms smooth taper)
 	legacyRepeatGapMax = 580 * time.Millisecond // max interval between press and first OS repeat
 	legacyRepeatHold   = 115 * time.Millisecond // cruise watchdog between repeat ticks
-	fbFireHoldDur      = 180 * time.Millisecond
+	fbFireHoldDur      = 100 * time.Millisecond // < fireCooldown (140ms) so 1 tap = 1 shot, hold = continuous
 )
+
+// isExactEvent reports whether this event's key reliably delivers PhaseRelease.
+func (in *InputState) isExactEvent(ev KeyEvent) bool {
+	if ev.Proto == ProtoKitty && ev.HasEventType {
+		return true
+	}
+	if ev.Proto == ProtoWin32 && in.win32Released[ev.Kind] {
+		return true
+	}
+	return false
+}
 
 // Apply updates held state from an incoming event.
 func (in *InputState) Apply(ev KeyEvent, now time.Time) {
@@ -167,8 +182,6 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 		return
 	}
 	if ev.Phase == PhaseKittyCaps {
-		in.Proto = ProtoKitty
-		in.kittyExact = true
 		return
 	}
 	if ev.Proto != ProtoLegacy && in.Proto == ProtoLegacy {
@@ -199,27 +212,37 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 	}
 
 	if ev.Phase == PhaseRelease {
-		in.hasRelease[ev.Kind] = true
-		if ev.Proto == ProtoKitty {
-			in.kittyExact = true
+		if ev.Proto == ProtoWin32 {
+			in.win32Released[ev.Kind] = true
 		}
-		in.down[ev.Kind] = false
+		in.exactDown[ev.Kind] = false
 		return
 	}
 
-	in.down[ev.Kind] = true
+	exact := in.isExactEvent(ev)
+	if exact {
+		in.exactDown[ev.Kind] = true
+	}
 
 	switch ev.Kind {
 	case KeyLeft:
 		in.mouseActive = false
 		in.lastDir = -1
-		if !in.hasExactMove() {
+		if exact {
+			in.legacyDir = 0
+			in.legacyHoldUntil = time.Time{}
+			in.legacyRepeating = false
+		} else {
 			in.applyLegacyMove(-1, now)
 		}
 	case KeyRight:
 		in.mouseActive = false
 		in.lastDir = 1
-		if !in.hasExactMove() {
+		if exact {
+			in.legacyDir = 0
+			in.legacyHoldUntil = time.Time{}
+			in.legacyRepeating = false
+		} else {
 			in.applyLegacyMove(1, now)
 		}
 	case KeyDown:
@@ -227,10 +250,12 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 		in.legacyDir = 0
 		in.legacyHoldUntil = time.Time{}
 		in.legacyRepeating = false
-		in.down[KeyLeft] = false
-		in.down[KeyRight] = false
+		in.exactDown[KeyLeft] = false
+		in.exactDown[KeyRight] = false
 	case KeyFire:
-		in.fbFireUntil = now.Add(fbFireHoldDur)
+		if !exact {
+			in.fbFireUntil = now.Add(fbFireHoldDur)
+		}
 		if ev.Phase == PhasePress {
 			in.fireQueued = true
 		}
@@ -250,15 +275,10 @@ func (in *InputState) applyLegacyMove(dir float64, now time.Time) {
 	}
 }
 
-// hasExactMove reports whether real key-release events are confirmed for movement.
-func (in *InputState) hasExactMove() bool {
-	return in.kittyExact || (in.hasRelease[KeyLeft] && in.hasRelease[KeyRight])
-}
-
 // MovePlayer updates playerX by dt using whichever input mode is active:
 //   - Mouse tracking (if user moved the mouse inside the terminal)
-//   - True key-down/key-up with SOCD last-key-wins (when key-release is confirmed)
-//   - Smooth eased initial glide + steady repeat cruise (in legacy STD mode)
+//   - True key-down/key-up with SOCD last-key-wins (for keys with exact event types)
+//   - Smooth eased initial glide + steady repeat cruise (for legacy / no-release keys)
 func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport, now time.Time) float64 {
 	if in.mouseActive && vp.w > 1 {
 		targetX := (float64(in.mouseCol-vp.x) / float64(vp.w-1)) * worldW
@@ -273,8 +293,7 @@ func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport, now ti
 		return targetX
 	}
 
-	if in.hasExactMove() {
-		dir := in.ExactMoveDir()
+	if dir := in.ExactMoveDir(); dir != 0 {
 		return playerX + dir*speed*dt
 	}
 
@@ -304,8 +323,8 @@ func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport, now ti
 // ExactMoveDir returns horizontal direction in {-1, 0, +1} using SOCD
 // last-key-wins so holding Left and Right together NEVER freezes the ship.
 func (in *InputState) ExactMoveDir() float64 {
-	left := in.down[KeyLeft]
-	right := in.down[KeyRight]
+	left := in.exactDown[KeyLeft]
+	right := in.exactDown[KeyRight]
 	if left && right {
 		if in.lastDir != 0 {
 			return in.lastDir
@@ -330,15 +349,15 @@ func (in *InputState) Firing(now time.Time) bool {
 	if in.mouseDown {
 		return true
 	}
-	if in.kittyExact || in.hasRelease[KeyFire] {
-		return in.down[KeyFire]
+	if in.exactDown[KeyFire] {
+		return true
 	}
 	return !in.fbFireUntil.IsZero() && now.Before(in.fbFireUntil)
 }
 
 // Clear resets held keys (e.g., on pause, focus loss, or state transition).
 func (in *InputState) Clear() {
-	clear(in.down[:])
+	clear(in.exactDown[:])
 	in.lastDir = 0
 	in.legacyDir = 0
 	in.legacyPressAt = time.Time{}
@@ -545,7 +564,9 @@ func (p *keyParser) parseCSI(params string, final byte) (KeyEvent, bool) {
 
 	switch final {
 	case 'A', 'B', 'C', 'D':
-		return parseArrow(final, phase, proto)
+		ev, ok := parseArrow(final, phase, proto)
+		ev.HasEventType = hasEventType
+		return ev, ok
 
 	case 'u': // Kitty keyboard protocol: keycode[:shifted][;modifiers[:event-type]]u
 		parts := strings.Split(params, ";")
@@ -565,15 +586,17 @@ func (p *keyParser) parseCSI(params string, final byte) (KeyEvent, bool) {
 			}
 		}
 		if (code == 'c' || code == 'C') && ((mods-1)&4 != 0) {
-			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty}, true
+			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty, HasEventType: hasEventType}, true
 		}
 		if code == 27 {
-			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty}, true
+			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty, HasEventType: hasEventType}, true
 		}
 		if code == 13 {
-			return KeyEvent{Kind: KeyEnter, Phase: phase, Proto: ProtoKitty}, true
+			return KeyEvent{Kind: KeyEnter, Phase: phase, Proto: ProtoKitty, HasEventType: hasEventType}, true
 		}
-		return mapRune(rune(code), phase, ProtoKitty)
+		ev, ok := mapRune(rune(code), phase, ProtoKitty)
+		ev.HasEventType = hasEventType
+		return ev, ok
 	}
 	return KeyEvent{}, false
 }
@@ -684,6 +707,8 @@ func (p *keyParser) parseWin32(params string) (KeyEvent, bool) {
 		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: ProtoWin32}, true
 	case 'M':
 		return KeyEvent{Kind: KeyMute, Phase: phase, Proto: ProtoWin32}, true
+	case 'G':
+		return KeyEvent{Kind: KeyUpdate, Phase: phase, Proto: ProtoWin32}, true
 	case 'R':
 		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: ProtoWin32}, true
 	case 'Q':
@@ -752,6 +777,8 @@ func mapRune(r rune, phase KeyPhase, proto InputProto) (KeyEvent, bool) {
 		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: proto}, true
 	case 'm', 'M':
 		return KeyEvent{Kind: KeyMute, Phase: phase, Proto: proto}, true
+	case 'g', 'G':
+		return KeyEvent{Kind: KeyUpdate, Phase: phase, Proto: proto}, true
 	case 'r', 'R':
 		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: proto}, true
 	default:

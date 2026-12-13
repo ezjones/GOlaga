@@ -501,6 +501,9 @@ func (r *Renderer) drawTitleScreen(f *screen.Frame, g *Game, vp viewport) {
 	}
 
 	sub := "TERMINAL ARCADE EDITION"
+	if version != "" && version != "dev" {
+		sub += "  " + version
+	}
 	r.drawText(f, cx-len(sub)/2, logoY+len(titleLogo)+1, sub, r.pal.boldYellow)
 
 	// Score table with live animated sprites
@@ -518,8 +521,33 @@ func (r *Renderer) drawTitleScreen(f *screen.Frame, g *Game, vp viewport) {
 		r.drawText(f, cx-6, tableY+8, "BEE            100 / 200", r.pal.yellow)
 	}
 
-	// Prompt
+	// Update notification banner (non-blocking check on title screen)
 	promptY := vp.y + vp.h - 4
+	if up := g.updater.Snapshot(); up.phase != updateIdle && up.phase != updateChecking && up.phase != updateUpToDate {
+		var msg string
+		var st screen.Style
+		switch up.phase {
+		case updateAvailable:
+			msg = fmt.Sprintf("▲  UPDATE AVAILABLE: %s  —  PRESS [G] TO UPDATE", up.latest)
+			st = r.pal.boldGreen
+		case updateDownloading:
+			spin := []rune{'⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'}
+			ch := spin[int(g.clock*12)%len(spin)]
+			msg = fmt.Sprintf("%c  %s", ch, up.message)
+			st = r.pal.boldCyan
+		case updateDone:
+			msg = "✓  " + up.message
+			st = r.pal.boldGreen
+		case updateFailed:
+			msg = fmt.Sprintf("✕  UPDATE FAILED: %s  ([G] RETRY)", up.message)
+			st = r.pal.boldRed
+		}
+		if msg != "" && runeLen(msg) <= vp.w-2 {
+			r.drawText(f, cx-runeLen(msg)/2, promptY-2, msg, st)
+		}
+	}
+
+	// Prompt
 	if int(g.clock*2.4)%2 == 0 {
 		msg := "▶  PRESS ENTER, SPACE, OR Z TO LAUNCH  ◀"
 		r.drawText(f, cx-runeLen(msg)/2, promptY, msg, r.pal.boldWhite)

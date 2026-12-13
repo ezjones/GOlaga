@@ -183,6 +183,7 @@ type Game struct {
 	entryDone  bool
 	formationT float64
 	sound      *SoundEngine
+	updater    *Updater
 	quit       bool
 }
 
@@ -477,9 +478,12 @@ func (g *Game) spawnChallengingStage() {
 
 // HandleEvent processes discrete key actions (menus, pause, auto-fire, quit).
 func (g *Game) HandleEvent(ev KeyEvent, in *InputState, now time.Time) {
-	if ev.Proto != ProtoLegacy && g.inputProto == ProtoLegacy {
+	if ev.Phase == PhaseKittyCaps {
+		return
+	}
+	if ev.Phase == PhaseRelease && ev.Proto != ProtoLegacy && g.inputProto == ProtoLegacy {
 		g.inputProto = ev.Proto
-		// Exact key-up protocol detected: let the user fire manually unless they toggled F.
+		// Exact key-up protocol confirmed: let the user fire manually unless they toggled F.
 		if !g.autoFireUser {
 			g.autoFire = false
 		}
@@ -506,6 +510,11 @@ func (g *Game) HandleEvent(ev KeyEvent, in *InputState, now time.Time) {
 				g.sound.ToggleMute()
 			}
 			return
+		case KeyUpdate:
+			if g.mode == modeTitle && g.updater != nil {
+				g.updater.StartUpdate()
+				return
+			}
 		case KeyPause:
 			if g.mode == modePlaying {
 				g.mode = modePaused

@@ -110,33 +110,56 @@ func TestInputStateSOCDAndLegacyStep(t *testing.T) {
 		t.Fatal("expected legacyRepeating to activate on OS repeat")
 	}
 
-	// Kitty capability query (\x1b[?11u) immediately enables exact key-up movement
-	// BEFORE any key release is observed.
-	caps, rem := parseKeys([]byte("\x1b[?11u"))
-	if len(rem) != 0 || len(caps) != 1 || caps[0].Phase != PhaseKittyCaps {
-		t.Fatalf("expected PhaseKittyCaps from \\x1b[?11u, got %+v rem=%q", caps, rem)
+	// Mixed Kitty terminal (arrows send ;1:1/:3 event types, printable keys like 'z' send ESC[122u without event types):
+	// - First arrow press MUST move continuously immediately (no 500ms key-repeat freeze!)
+	// - Releasing arrow MUST stop immediately
+	// - Pressing 'z' without release event MUST fire once and NEVER stick firing non-stop!
+	mixedEvs, rem := parseKeys([]byte("\x1b[1;1:1D\x1b[122u\x1b[1;1:3D"))
+	if len(rem) != 0 || len(mixedEvs) != 3 {
+		t.Fatalf("expected 3 mixed Kitty events, got %d (%+v)", len(mixedEvs), mixedEvs)
 	}
-	var socd InputState
-	socd.Apply(caps[0], now)
-	if !socd.hasExactMove() {
-		t.Fatal("expected hasExactMove() immediately after Kitty caps reply")
+	if !mixedEvs[0].HasEventType || mixedEvs[1].HasEventType || !mixedEvs[2].HasEventType {
+		t.Fatalf("unexpected HasEventType flags: %+v", mixedEvs)
+	}
+	var mixed InputState
+	mixed.Apply(mixedEvs[0], now) // LEFT PRESS (;1:1)
+	if got := mixed.ExactMoveDir(); got != -1 {
+		t.Fatalf("expected immediate exact move -1 on first ESC[1;1:1D, got %v", got)
+	}
+	mixed.Apply(mixedEvs[1], now) // FIRE PRESS (ESC[122u, no event type)
+	if !mixed.Firing(now) {
+		t.Fatal("expected initial shot from ESC[122u")
+	}
+	// After 150ms (> fbFireHoldDur), firing MUST stop automatically (never stuck!).
+	if mixed.Firing(now.Add(150 * time.Millisecond)) {
+		t.Fatal("ESC[122u without event type must NOT stick firing non-stop")
+	}
+	// Meanwhile LEFT must STILL be held smoothly until ESC[1;1:3D arrives!
+	if got := mixed.ExactMoveDir(); got != -1 {
+		t.Fatalf("expected LEFT still active while firing, got %v", got)
+	}
+	mixed.Apply(mixedEvs[2], now.Add(200*time.Millisecond)) // LEFT RELEASE (;1:3)
+	if got := mixed.ExactMoveDir(); got != 0 {
+		t.Fatalf("expected 0 after LEFT release, got %v", got)
 	}
 
-	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoKitty}, now)
+	// SOCD last-key-wins when BOTH Left and Right are held with event types!
+	var socd InputState
+	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoKitty, HasEventType: true}, now)
 	if got := socd.ExactMoveDir(); got != -1 {
 		t.Fatalf("expected -1, got %v", got)
 	}
 	// Press Right while still holding Left -> MUST move Right (+1), never freeze at 0!
-	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoKitty}, now)
+	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoKitty, HasEventType: true}, now)
 	if got := socd.ExactMoveDir(); got != 1 {
 		t.Fatalf("expected SOCD last-key-wins +1 while holding both, got %v", got)
 	}
 	// Release Right while still holding Left -> smoothly resume Left (-1)!
-	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty, HasEventType: true}, now)
 	if got := socd.ExactMoveDir(); got != -1 {
 		t.Fatalf("expected resume Left -1 after releasing Right, got %v", got)
 	}
-	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty, HasEventType: true}, now)
 	if got := socd.ExactMoveDir(); got != 0 {
 		t.Fatalf("expected 0 after releasing both, got %v", got)
 	}
