@@ -70,6 +70,7 @@ const (
 	PhaseRepeat
 	PhaseRelease
 	PhaseFocusOut
+	PhaseKittyCaps
 )
 
 func (p KeyPhase) String() string {
@@ -82,6 +83,8 @@ func (p KeyPhase) String() string {
 		return "RELEASE"
 	case PhaseFocusOut:
 		return "FOCUS_OUT"
+	case PhaseKittyCaps:
+		return "KITTY_CAPS"
 	default:
 		return "?"
 	}
@@ -119,23 +122,29 @@ type KeyEvent struct {
 
 // InputState tracks active controls with:
 //   - True simultaneous key-down / key-up with SOCD "last-key-wins" when
-//     Kitty or Win32 Input Mode actually delivers PhaseRelease events
-//     (never assumed until a real release is observed!).
-//   - Crisp step-nudge fallback for standard terminals (zero 500ms repeat
-//     stutter and zero stuck keys when pressing/holding Left & Right).
+//     Kitty protocol confirms event-type reporting (\x1b[?u reply or release)
+//     or Win32 Input Mode delivers PhaseRelease events.
+//   - Smooth eased-glide + continuous repeat-cruise fallback for standard
+//     terminals so holding Left/Right bridges OS key-repeat cleanly without
+//     jarring stop-start stutters or stuck keys.
 //   - Seamless SGR mouse movement & click-to-fire support.
 type InputState struct {
 	Proto InputProto
 
-	// Per-key exact state (only trusted once PhaseRelease is actually seen).
+	// Per-key exact state (trusted once Kitty event types are confirmed or
+	// real PhaseRelease events are observed).
+	kittyExact bool
 	down       [keyKindCount]bool
 	hasRelease [keyKindCount]bool
 	lastDir    float64 // SOCD last-pressed direction (-1 or +1)
 
-	// Legacy fallback state (step-based target delta + hold repeat).
-	stepDelta   float64 // accumulated horizontal nudge in world units
-	fbFireUntil time.Time
-	fireQueued  bool
+	// Legacy fallback state (smooth eased initial press + steady repeat cruise).
+	legacyDir       float64   // -1, 0, or +1
+	legacyPressAt   time.Time // timestamp of the most recent move press/repeat
+	legacyHoldUntil time.Time // coast/cruise deadline
+	legacyRepeating bool      // true once OS key-repeat stream is active
+	fbFireUntil     time.Time
+	fireQueued      bool
 
 	// Optional mouse control (activates on mouse move, yields on keyboard move).
 	mouseActive bool
@@ -144,14 +153,22 @@ type InputState struct {
 }
 
 const (
-	legacyStepUnits = 2.8 // crisp world-unit nudge per key press/repeat in STD mode
-	fbFireHoldDur   = 180 * time.Millisecond
+	legacyTapFullDur   = 140 * time.Millisecond // full-speed window on initial press
+	legacyTapTotalDur  = 260 * time.Millisecond // total glide (140ms full + 120ms smooth taper)
+	legacyRepeatGapMax = 580 * time.Millisecond // max interval between press and first OS repeat
+	legacyRepeatHold   = 115 * time.Millisecond // cruise watchdog between repeat ticks
+	fbFireHoldDur      = 180 * time.Millisecond
 )
 
 // Apply updates held state from an incoming event.
 func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 	if ev.Phase == PhaseFocusOut {
 		in.Clear()
+		return
+	}
+	if ev.Phase == PhaseKittyCaps {
+		in.Proto = ProtoKitty
+		in.kittyExact = true
 		return
 	}
 	if ev.Proto != ProtoLegacy && in.Proto == ProtoLegacy {
@@ -183,6 +200,9 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 
 	if ev.Phase == PhaseRelease {
 		in.hasRelease[ev.Kind] = true
+		if ev.Proto == ProtoKitty {
+			in.kittyExact = true
+		}
 		in.down[ev.Kind] = false
 		return
 	}
@@ -194,29 +214,19 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 		in.mouseActive = false
 		in.lastDir = -1
 		if !in.hasExactMove() {
-			if in.stepDelta > 0 {
-				in.stepDelta = 0 // instant direction reversal
-			}
-			in.stepDelta -= legacyStepUnits
-			if in.stepDelta < -legacyStepUnits*2.2 {
-				in.stepDelta = -legacyStepUnits * 2.2
-			}
+			in.applyLegacyMove(-1, now)
 		}
 	case KeyRight:
 		in.mouseActive = false
 		in.lastDir = 1
 		if !in.hasExactMove() {
-			if in.stepDelta < 0 {
-				in.stepDelta = 0 // instant direction reversal
-			}
-			in.stepDelta += legacyStepUnits
-			if in.stepDelta > legacyStepUnits*2.2 {
-				in.stepDelta = legacyStepUnits * 2.2
-			}
+			in.applyLegacyMove(1, now)
 		}
 	case KeyDown:
 		// Brake immediately.
-		in.stepDelta = 0
+		in.legacyDir = 0
+		in.legacyHoldUntil = time.Time{}
+		in.legacyRepeating = false
 		in.down[KeyLeft] = false
 		in.down[KeyRight] = false
 	case KeyFire:
@@ -227,16 +237,29 @@ func (in *InputState) Apply(ev KeyEvent, now time.Time) {
 	}
 }
 
-// hasExactMove reports whether BOTH Left and Right have confirmed real key-release events.
+func (in *InputState) applyLegacyMove(dir float64, now time.Time) {
+	sameDir := in.legacyDir == dir && !in.legacyPressAt.IsZero() && now.Sub(in.legacyPressAt) <= legacyRepeatGapMax
+	in.legacyDir = dir
+	in.legacyPressAt = now
+	if sameDir {
+		in.legacyRepeating = true
+		in.legacyHoldUntil = now.Add(legacyRepeatHold)
+	} else {
+		in.legacyRepeating = false
+		in.legacyHoldUntil = now.Add(legacyTapTotalDur)
+	}
+}
+
+// hasExactMove reports whether real key-release events are confirmed for movement.
 func (in *InputState) hasExactMove() bool {
-	return in.hasRelease[KeyLeft] && in.hasRelease[KeyRight]
+	return in.kittyExact || (in.hasRelease[KeyLeft] && in.hasRelease[KeyRight])
 }
 
 // MovePlayer updates playerX by dt using whichever input mode is active:
 //   - Mouse tracking (if user moved the mouse inside the terminal)
-//   - True key-down/key-up with SOCD last-key-wins (once real releases are confirmed)
-//   - Crisp step-nudge glide (in legacy STD mode — never freezes or sticks!)
-func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport) float64 {
+//   - True key-down/key-up with SOCD last-key-wins (when key-release is confirmed)
+//   - Smooth eased initial glide + steady repeat cruise (in legacy STD mode)
+func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport, now time.Time) float64 {
 	if in.mouseActive && vp.w > 1 {
 		targetX := (float64(in.mouseCol-vp.x) / float64(vp.w-1)) * worldW
 		diff := targetX - playerX
@@ -255,27 +278,27 @@ func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport) float6
 		return playerX + dir*speed*dt
 	}
 
-	// Legacy STD mode: glide crisply through accumulated stepDelta, then stop cleanly.
-	if in.stepDelta == 0 {
+	// Legacy STD mode: smooth full-speed press with gentle taper into OS repeat cruise.
+	if in.legacyDir == 0 || in.legacyHoldUntil.IsZero() || !now.Before(in.legacyHoldUntil) {
+		in.legacyDir = 0
+		in.legacyRepeating = false
 		return playerX
 	}
-	maxStep := speed * 1.45 * dt
-	if in.stepDelta > 0 {
-		if in.stepDelta <= maxStep {
-			dx := in.stepDelta
-			in.stepDelta = 0
-			return playerX + dx
+	if in.legacyRepeating {
+		return playerX + in.legacyDir*speed*dt
+	}
+	elapsed := now.Sub(in.legacyPressAt)
+	scale := 1.0
+	if elapsed > legacyTapFullDur {
+		rem := legacyTapTotalDur - elapsed
+		taperDur := legacyTapTotalDur - legacyTapFullDur
+		if rem <= 0 {
+			in.legacyDir = 0
+			return playerX
 		}
-		in.stepDelta -= maxStep
-		return playerX + maxStep
+		scale = float64(rem) / float64(taperDur)
 	}
-	if -in.stepDelta <= maxStep {
-		dx := in.stepDelta
-		in.stepDelta = 0
-		return playerX + dx
-	}
-	in.stepDelta += maxStep
-	return playerX - maxStep
+	return playerX + in.legacyDir*speed*scale*dt
 }
 
 // ExactMoveDir returns horizontal direction in {-1, 0, +1} using SOCD
@@ -307,7 +330,7 @@ func (in *InputState) Firing(now time.Time) bool {
 	if in.mouseDown {
 		return true
 	}
-	if in.hasRelease[KeyFire] {
+	if in.kittyExact || in.hasRelease[KeyFire] {
 		return in.down[KeyFire]
 	}
 	return !in.fbFireUntil.IsZero() && now.Before(in.fbFireUntil)
@@ -317,7 +340,10 @@ func (in *InputState) Firing(now time.Time) bool {
 func (in *InputState) Clear() {
 	clear(in.down[:])
 	in.lastDir = 0
-	in.stepDelta = 0
+	in.legacyDir = 0
+	in.legacyPressAt = time.Time{}
+	in.legacyHoldUntil = time.Time{}
+	in.legacyRepeating = false
 	in.fbFireUntil = time.Time{}
 	in.fireQueued = false
 	in.mouseDown = false
@@ -495,8 +521,14 @@ func (p *keyParser) parseCSI(params string, final byte) (KeyEvent, bool) {
 		return parseSGRMouse(params[1:], final)
 	}
 
-	// Ignore Kitty protocol query replies like \x1b[?11u or DA replies.
+	// Kitty protocol capability query reply: \x1b[?<flags>u
+	// Flag 2 (report event types) confirms the terminal will emit key-release (:3) events.
 	if strings.HasPrefix(params, "?") {
+		if final == 'u' {
+			if flags, err := strconv.Atoi(params[1:]); err == nil && (flags&2) != 0 {
+				return KeyEvent{Kind: KeyNone, Phase: PhaseKittyCaps, Proto: ProtoKitty}, true
+			}
+		}
 		return KeyEvent{}, false
 	}
 

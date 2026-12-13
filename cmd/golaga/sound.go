@@ -146,7 +146,7 @@ func NewSoundEngine(muted bool) *SoundEngine {
 		SampleRate:   audioSampleRate,
 		ChannelCount: 2,
 		Format:       oto.FormatSignedInt16LE,
-		BufferSize:   35 * time.Millisecond,
+		BufferSize:   20 * time.Millisecond,
 	}
 	ctx, ready, err := oto.NewContext(op)
 	if err != nil {
@@ -162,11 +162,23 @@ func NewSoundEngine(muted bool) *SoundEngine {
 	}
 
 	player := ctx.NewPlayer(se.mix)
+	// Override oto's default 500ms player prefetch buffer down to ~15ms so SFX stay tightly synced with visuals.
+	player.SetBufferSize(playerBufferBytes(audioSampleRate, 2, 2, 15*time.Millisecond))
 	player.Play()
 	se.ctx = ctx
 	se.player = player
 	se.enabled = true
 	return se
+}
+
+func playerBufferBytes(sampleRate, channels, bytesPerChannel int, dur time.Duration) int {
+	frameBytes := channels * bytesPerChannel
+	n := int(int64(sampleRate) * int64(frameBytes) * int64(dur) / int64(time.Second))
+	n = (n / frameBytes) * frameBytes
+	if n < frameBytes*64 {
+		n = frameBytes * 64
+	}
+	return n
 }
 
 // Play triggers a sound effect if audio is active and not muted.

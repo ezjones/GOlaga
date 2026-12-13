@@ -17,11 +17,12 @@ import (
 const (
 	// Enable enhanced input protocols cleanly:
 	// - Kitty keyboard protocol flags 11 (1=disambiguate, 2=event types, 8=all keys as CSI-u)
+	//   plus a capability query (\x1b[?u) so supporting terminals confirm key-release immediately
 	// - SGR any-event mouse tracking (?1003h + ?1006h) for zero-lag mouse steering + click fire
 	// - Focus reporting (?1004h) so alt-tabbing clears any held keys
 	// Note: Win32 Input Mode (?9001h) is intentionally NOT forced over WSL/ConPTY
 	// because ConPTY can drop key-up events; pass -win32 to opt in.
-	inputModeEnter = "\x1b[>11u\x1b[?1003h\x1b[?1006h\x1b[?1004h"
+	inputModeEnter = "\x1b[>11u\x1b[?u\x1b[?1003h\x1b[?1006h\x1b[?1004h"
 	inputModeLeave = "\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[<u"
 
 	targetFPS = 60

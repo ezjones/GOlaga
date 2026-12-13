@@ -3,7 +3,18 @@ package main
 import (
 	"math"
 	"testing"
+	"time"
 )
+
+func TestPlayerBufferBytesLowLatency(t *testing.T) {
+	got := playerBufferBytes(44100, 2, 2, 15*time.Millisecond)
+	if got%4 != 0 {
+		t.Fatalf("expected 4-byte aligned buffer size, got %d", got)
+	}
+	if got < 1000 || got > 4000 {
+		t.Fatalf("expected ~15ms buffer (~2644 B), got %d", got)
+	}
+}
 
 func TestSoundBankSynthesisAndMixer(t *testing.T) {
 	bank := buildSoundBank()

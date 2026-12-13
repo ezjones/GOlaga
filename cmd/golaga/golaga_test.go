@@ -70,30 +70,57 @@ func TestParseKeysPartialEscape(t *testing.T) {
 }
 
 func TestInputStateSOCDAndLegacyStep(t *testing.T) {
-	now := time.Now()
+	now := time.Unix(1700000000, 0)
 	vp := viewport{x: 10, y: 2, w: 68, h: 36}
 
-	// Legacy mode: single tap nudges cleanly and stops; opposite tap reverses immediately.
+	// Legacy mode: initial press glides smoothly and stops cleanly after tap window;
+	// holding into OS key-repeat cruises steadily and stops cleanly when released.
 	var leg InputState
 	leg.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoLegacy}, now)
 	x := 34.0
-	for i := 0; i < 15; i++ {
-		x = leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp)
+	for i := 0; i < 20; i++ { // ~333ms (> 260ms tap window)
+		now = now.Add(tickDur)
+		x = leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp, now)
 	}
-	if x <= 34.0 || x > 38.0 {
-		t.Fatalf("expected crisp nudge right from 34, got %v", x)
+	if x <= 38.0 || x > 43.0 {
+		t.Fatalf("expected smooth tap glide right from 34, got %v", x)
 	}
 	// Further ticks without input must keep ship completely still (never stuck!).
-	x2 := leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp)
+	now = now.Add(tickDur)
+	x2 := leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp, now)
 	if x2 != x {
-		t.Fatalf("ship kept sliding after nudge finished: %v -> %v", x, x2)
+		t.Fatalf("ship kept sliding after glide finished: %v -> %v", x, x2)
 	}
 
-	// Confirmed release mode: SOCD last-key-wins when BOTH Left and Right are held!
+	// Simulate OS repeat stream (every 33ms after a 250ms delay): must cruise smoothly with no stop.
+	now = now.Add(time.Second)
+	leg.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoLegacy}, now)
+	curX := 34.0
+	for i := 1; i <= 15; i++ { // 250ms
+		now = now.Add(tickDur)
+		prevX := curX
+		curX = leg.MovePlayer(curX, 1.0/60.0, playerSpeed, vp, now)
+		if curX <= prevX {
+			t.Fatalf("ship stalled during initial 250ms window at tick %d", i)
+		}
+	}
+	// First OS repeat arrives at 250ms -> switches to continuous cruise.
+	leg.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoLegacy}, now)
+	if !leg.legacyRepeating {
+		t.Fatal("expected legacyRepeating to activate on OS repeat")
+	}
+
+	// Kitty capability query (\x1b[?11u) immediately enables exact key-up movement
+	// BEFORE any key release is observed.
+	caps, rem := parseKeys([]byte("\x1b[?11u"))
+	if len(rem) != 0 || len(caps) != 1 || caps[0].Phase != PhaseKittyCaps {
+		t.Fatalf("expected PhaseKittyCaps from \\x1b[?11u, got %+v rem=%q", caps, rem)
+	}
 	var socd InputState
-	// Confirm real releases for both directions first.
-	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty}, now)
-	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	socd.Apply(caps[0], now)
+	if !socd.hasExactMove() {
+		t.Fatal("expected hasExactMove() immediately after Kitty caps reply")
+	}
 
 	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoKitty}, now)
 	if got := socd.ExactMoveDir(); got != -1 {

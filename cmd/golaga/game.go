@@ -655,7 +655,7 @@ func (g *Game) updatePlayer(dt float64, in *InputState, now time.Time, allowFire
 		return
 	}
 
-	g.playerX = in.MovePlayer(g.playerX, dt, playerSpeed, g.lastVP)
+	g.playerX = in.MovePlayer(g.playerX, dt, playerSpeed, g.lastVP, now)
 
 	margin := 3.2
 	if g.dualFighter {
