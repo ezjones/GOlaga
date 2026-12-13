@@ -182,7 +182,21 @@ type Game struct {
 	diveTimer  float64
 	entryDone  bool
 	formationT float64
+	sound      *SoundEngine
 	quit       bool
+}
+
+func (g *Game) playSfx(fx SoundEffect) {
+	if g.sound != nil {
+		g.sound.Play(fx)
+	}
+}
+
+func (g *Game) SoundMuted() bool {
+	if g.sound == nil {
+		return false
+	}
+	return g.sound.Muted()
 }
 
 func NewGame(seed int64) *Game {
@@ -297,8 +311,10 @@ func (g *Game) beginStage(stage int) {
 
 	if g.challenging {
 		g.spawnChallengingStage()
+		g.playSfx(SfxChallengingStart)
 	} else {
 		g.spawnRegularStage()
+		g.playSfx(SfxStageStart)
 	}
 }
 
@@ -485,6 +501,11 @@ func (g *Game) HandleEvent(ev KeyEvent, in *InputState, now time.Time) {
 			g.autoFire = !g.autoFire
 			g.autoFireUser = true
 			return
+		case KeyMute:
+			if g.sound != nil {
+				g.sound.ToggleMute()
+			}
+			return
 		case KeyPause:
 			if g.mode == modePlaying {
 				g.mode = modePaused
@@ -624,6 +645,7 @@ func (g *Game) updatePlayer(dt float64, in *InputState, now time.Time, allowFire
 		if g.respawnTimer <= 0 {
 			if g.lives <= 0 {
 				g.mode = modeGameOver
+				g.playSfx(SfxGameOver)
 				return
 			}
 			g.playerAlive = true
@@ -666,9 +688,11 @@ func (g *Game) updatePlayer(dt float64, in *InputState, now time.Time, allowFire
 					bullet{x: g.playerX + dualHalfGap, y: playerY - 1.5, vy: playerBulletV, player: true},
 				)
 				g.shotsFired += 2
+				g.playSfx(SfxDualShoot)
 			} else {
 				g.bullets = append(g.bullets, bullet{x: g.playerX, y: playerY - 1.5, vy: playerBulletV, player: true})
 				g.shotsFired++
+				g.playSfx(SfxShoot)
 			}
 		}
 	}
@@ -724,6 +748,7 @@ func (g *Game) updateCaptureAndRescue(dt float64) {
 				g.dualFighter = true
 				g.addPopup(g.playerX, playerY-3, "DUAL FIGHTER!", 3)
 				g.spawnExplosion(g.playerX, playerY, 16, 3)
+				g.playSfx(SfxRescue)
 			}
 		}
 	}
@@ -852,9 +877,14 @@ func (g *Game) updateEnemies(dt float64) {
 				if e.pathT >= 1.0 {
 					e.beamActive = true
 					e.beamTimer = 2.6
+					g.playSfx(SfxTractorBeam)
 				}
 			} else {
+				prevBeam := e.beamTimer
 				e.beamTimer -= dt
+				if prevBeam > 1.5 && e.beamTimer <= 1.5 {
+					g.playSfx(SfxTractorBeam)
+				}
 				// Check if player got caught in the tractor beam!
 				if g.playerAlive && !g.dualFighter && !g.capturing.active && g.invulnTimer <= 0 {
 					if math.Abs(g.playerX-e.x) < 4.2 && e.beamTimer < 2.25 && e.beamTimer > 0.25 {
@@ -867,6 +897,7 @@ func (g *Game) updateEnemies(dt float64) {
 						}
 						g.playerAlive = false
 						g.screenShake = 0.5
+						g.playSfx(SfxCapture)
 					}
 				}
 				if e.beamTimer <= 0 && !g.capturing.active {
@@ -944,6 +975,7 @@ func (g *Game) launchDiver(anyBeaming, anyCaptured bool) {
 	e.pathDur = math.Max(1.6, 2.35-float64(g.stage)*0.07)
 	e.diveShot1 = false
 	e.diveShot2 = false
+	g.playSfx(SfxDive)
 
 	side := 1.0
 	if e.x > worldW/2 {
@@ -1010,6 +1042,7 @@ func (g *Game) checkCollisions() {
 					// Boss first hit: sparks & turns electric blue!
 					g.spawnExplosion(e.x, e.y, 10, 3)
 					g.addPopup(e.x, e.y-1.5, "HIT!", 3)
+					g.playSfx(SfxHit)
 				}
 				break
 			}
@@ -1121,6 +1154,9 @@ func (g *Game) destroyEnemy(idx int) {
 	if e.kind == kindBoss {
 		count = 30
 		g.screenShake = math.Max(g.screenShake, 0.35)
+		g.playSfx(SfxBossExplode)
+	} else {
+		g.playSfx(SfxEnemyExplode)
 	}
 	g.spawnExplosion(e.x, e.y, count, colorTag)
 }
@@ -1128,6 +1164,7 @@ func (g *Game) destroyEnemy(idx int) {
 func (g *Game) damagePlayer() {
 	g.screenShake = 0.85
 	g.combo = 0
+	g.playSfx(SfxPlayerExplode)
 	if g.dualFighter {
 		// Lose one of the twin fighters and keep fighting!
 		g.dualFighter = false
@@ -1151,6 +1188,7 @@ func (g *Game) addScore(pts int) {
 		g.lives++
 		g.nextLifeAt += 30000
 		g.addPopup(worldW/2, 8, "1UP EXTRA FIGHTER!", 6)
+		g.playSfx(SfxExtraLife)
 	}
 }
 

@@ -403,38 +403,81 @@ func (r *Renderer) drawBottomHUD(f *screen.Frame, g *Game, vp viewport) {
 		r.drawText(f, x+1, y, "DUAL", r.pal.boldCyan)
 	}
 
-	// Auto-fire, input mode & controls on the right
+	// Auto-fire, sound, input mode & controls on the right
+	type hudSeg struct {
+		text string
+		st   screen.Style
+	}
+	protoTag := "[" + g.inputProto.String() + "]"
+	protoStyle := r.pal.dimGray
+	if g.inputProto != ProtoLegacy {
+		protoStyle = r.pal.cyan
+	}
 	autoLabel := "AUTO:OFF"
 	autoStyle := r.pal.dimGray
 	if g.autoFire {
-		autoLabel = "AUTO:ON "
+		autoLabel = "AUTO:ON"
 		autoStyle = r.pal.boldGreen
 	}
-	protoTag := "[" + g.inputProto.String() + "]"
-	controls := protoTag + " [←/→/MOUSE] MOVE  [SPACE/CLICK] FIRE  [F] " + autoLabel + "  [P] PAUSE  [Q] QUIT"
-	if len(controls) > vp.w-16 {
-		controls = protoTag + " [←/→/MOUSE] [F] " + autoLabel + " [P] [Q]"
+	sfxLabel := "SFX:ON"
+	sfxStyle := r.pal.boldGreen
+	if g.SoundMuted() {
+		sfxLabel = "SFX:OFF"
+		sfxStyle = r.pal.dimGray
 	}
-	cx := vp.x + vp.w - len(controls)
-	if cx > x+2 {
-		// Highlight protoTag and autoLabel cleanly.
-		protoStyle := r.pal.dimGray
-		if g.inputProto != ProtoLegacy {
-			protoStyle = r.pal.cyan
+
+	fullSegs := []hudSeg{
+		{protoTag, protoStyle},
+		{" [←/→/MOUSE] MOVE  [SPACE/Z/CLICK] FIRE  [F] ", r.pal.dimGray},
+		{autoLabel, autoStyle},
+		{"  [M] ", r.pal.dimGray},
+		{sfxLabel, sfxStyle},
+		{"  [P] PAUSE  [Q] QUIT", r.pal.dimGray},
+	}
+	compactSegs := []hudSeg{
+		{protoTag, protoStyle},
+		{" [←/→] [Z/SPC] [F]", r.pal.dimGray},
+		{autoLabel, autoStyle},
+		{" [M]", r.pal.dimGray},
+		{sfxLabel, sfxStyle},
+		{" [P] [Q]", r.pal.dimGray},
+	}
+	tinySegs := []hudSeg{
+		{protoTag, protoStyle},
+		{" [Z/SPC] [F]", r.pal.dimGray},
+		{"AUTO", autoStyle},
+		{" [M]", r.pal.dimGray},
+		{"SFX", sfxStyle},
+		{" [P][Q]", r.pal.dimGray},
+	}
+
+	segsWidth := func(segs []hudSeg) int {
+		total := 0
+		for _, s := range segs {
+			total += runeLen(s.text)
 		}
-		r.drawText(f, cx, y, protoTag, protoStyle)
-		rest := controls[len(protoTag):]
-		restX := cx + len(protoTag)
-		idx := len(rest) - len(autoLabel) - len("  [P] PAUSE  [Q] QUIT")
-		if len(controls) <= 50 {
-			idx = len(rest) - len(autoLabel) - len(" [P] [Q]")
-		}
-		if idx > 0 && idx+len(autoLabel) <= len(rest) {
-			r.drawText(f, restX, y, rest[:idx], r.pal.dimGray)
-			r.drawText(f, restX+idx, y, autoLabel, autoStyle)
-			r.drawText(f, restX+idx+len(autoLabel), y, rest[idx+len(autoLabel):], r.pal.dimGray)
-		} else {
-			r.drawText(f, restX, y, rest, r.pal.dimGray)
+		return total
+	}
+
+	minX := x + 1
+	if g.dualFighter {
+		minX = x + 6
+	}
+	availRight := (vp.x + vp.w) - minX
+
+	segs := fullSegs
+	if segsWidth(segs) > availRight {
+		segs = compactSegs
+	}
+	if segsWidth(segs) > availRight {
+		segs = tinySegs
+	}
+	totalW := segsWidth(segs)
+	cx := vp.x + vp.w - totalW
+	if cx >= minX {
+		for _, s := range segs {
+			r.drawText(f, cx, y, s.text, s.st)
+			cx += runeLen(s.text)
 		}
 	}
 }
@@ -478,7 +521,7 @@ func (r *Renderer) drawTitleScreen(f *screen.Frame, g *Game, vp viewport) {
 	// Prompt
 	promptY := vp.y + vp.h - 4
 	if int(g.clock*2.4)%2 == 0 {
-		msg := "▶  PRESS ENTER OR SPACE TO LAUNCH  ◀"
+		msg := "▶  PRESS ENTER, SPACE, OR Z TO LAUNCH  ◀"
 		r.drawText(f, cx-runeLen(msg)/2, promptY, msg, r.pal.boldWhite)
 	}
 	tip := "Tip: Let a Boss tractor-beam capture your fighter, then destroy it for DUAL FIGHTER!"

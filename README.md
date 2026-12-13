@@ -17,6 +17,7 @@ A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true c
 ## Features
 
 - **60 FPS Differential Terminal Rendering** — Double-buffered cell-grid renderer (`internal/screen`) with interned 24-bit RGB styles and DEC synchronized output so only changed cells are written each frame.
+- **Built-in 8-Bit Chiptune Audio** — Pure-Go polyphonic retro sound synthesizer (laser fire, Dual Fighter blasts, Boss armor pings, LFSR explosions, dive warbles, tractor beam hum, capture alarm, rescue & stage fanfares, `1UP` chime, and Game Over cadence) with instant mute (`M` / `-mute`) and silent fallback on headless machines.
 - **2×4 Braille Sub-Pixel FX Layer** — Particle explosions, expanding shockwave rings, diving flight trails, and shimmering Boss tractor beam cones render at 2×4 sub-pixel resolution beneath crisp Unicode sprites.
 - **Classic Galaga Mechanics**:
   - 4-row formations (Boss Galagas, Butterflies, and Bees) sweeping in along cubic Bézier entry paths.
@@ -44,7 +45,7 @@ You can override the destination or release tag with environment variables:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ezjones/GOlaga/main/install.sh | \
-  INSTALL_DIR="$HOME/.local/bin" VERSION="v0.1.0" sh
+  INSTALL_DIR="$HOME/.local/bin" VERSION="v0.2.0" sh
 ```
 
 ### With Go
@@ -84,6 +85,7 @@ go run ./cmd/golaga
 
 | Flag | Description |
 | :--- | :--- |
+| `-mute` | Start with sound effects muted |
 | `-debug-keys` | Print decoded terminal key events (protocol, key, phase, raw sequence) and exit on `Q` or `Ctrl+C` |
 | `-win32` | Also request Win32 Input Mode (`?9001h`) |
 
@@ -93,9 +95,10 @@ go run ./cmd/golaga
 | :--- | :--- |
 | Move left / right | `←` / `→`, `A` / `D`, `H` / `L`, or **Mouse move** |
 | Immediate brake | `↓`, `S`, or `J` |
-| Fire | `Space`, `Z`, `X`, or **Left click** |
+| Fire | `Z`, `X`, `Space`, or **Left click** |
 | Toggle auto-fire | `F` |
-| Launch / Play again | `Enter`, `Space`, or **Left click** |
+| Toggle sound mute | `M` |
+| Launch / Play again | `Enter`, `Space`, `Z`, or **Left click** |
 | Pause / Resume | `P` |
 | Restart (paused or Game Over) | `R` |
 | Quit | `Q`, `Esc`, or `Ctrl+C` |
@@ -119,6 +122,7 @@ go run ./cmd/golaga
 | [`cmd/golaga/braille.go`](cmd/golaga/braille.go) | 2×4 sub-pixel Unicode Braille canvas with priority-ordered true-color styling |
 | [`cmd/golaga/sprites.go`](cmd/golaga/sprites.go) | Interned 24-bit RGB palette and animated multi-cell Unicode sprites |
 | [`cmd/golaga/input.go`](cmd/golaga/input.go) | Legacy ANSI, Kitty `CSI-u`, Win32 Input Mode, and SGR mouse parser + SOCD input state |
+| [`cmd/golaga/sound.go`](cmd/golaga/sound.go) | Pure-Go polyphonic 8-bit chiptune sound synthesizer and low-latency audio mixer |
 | [`cmd/golaga/golaga_test.go`](cmd/golaga/golaga_test.go) | Tests for input decoding, SOCD & fallback motion, gameplay simulation, and differential rendering |
 | [`internal/screen/screen.go`](internal/screen/screen.go) | Double-buffered differential ANSI terminal screen renderer and style interning |
 

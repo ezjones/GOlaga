@@ -21,6 +21,7 @@ const (
 	KeyEnter
 	KeyPause
 	KeyAutoFire
+	KeyMute
 	KeyRestart
 	KeyQuit
 	KeyMouseMove
@@ -46,6 +47,8 @@ func (k KeyKind) String() string {
 		return "PAUSE"
 	case KeyAutoFire:
 		return "AUTOFIRE"
+	case KeyMute:
+		return "MUTE"
 	case KeyRestart:
 		return "RESTART"
 	case KeyQuit:
@@ -647,6 +650,8 @@ func (p *keyParser) parseWin32(params string) (KeyEvent, bool) {
 		return KeyEvent{Kind: KeyPause, Phase: phase, Proto: ProtoWin32}, true
 	case 'F':
 		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: ProtoWin32}, true
+	case 'M':
+		return KeyEvent{Kind: KeyMute, Phase: phase, Proto: ProtoWin32}, true
 	case 'R':
 		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: ProtoWin32}, true
 	case 'Q':
@@ -713,6 +718,8 @@ func mapRune(r rune, phase KeyPhase, proto InputProto) (KeyEvent, bool) {
 		return KeyEvent{Kind: KeyPause, Phase: phase, Proto: proto}, true
 	case 'f', 'F':
 		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: proto}, true
+	case 'm', 'M':
+		return KeyEvent{Kind: KeyMute, Phase: phase, Proto: proto}, true
 	case 'r', 'R':
 		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: proto}, true
 	default:

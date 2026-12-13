@@ -31,6 +31,7 @@ const (
 func main() {
 	debugKeys := flag.Bool("debug-keys", false, "print decoded terminal key events and exit on Ctrl+C/Q")
 	enableWin32 := flag.Bool("win32", false, "also request Win32 Input Mode (?9001h)")
+	mute := flag.Bool("mute", false, "start with sound effects muted")
 	flag.Parse()
 
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
@@ -77,9 +78,13 @@ func main() {
 
 	keys := startInputReader(os.Stdin)
 
+	sound := NewSoundEngine(*mute)
+	defer sound.Close()
+
 	styles := screen.NewStyles()
 	renderer := NewRenderer(styles)
 	game := NewGame(time.Now().UnixNano())
+	game.sound = sound
 	game.lastVP = computeViewport(w, h)
 	var input InputState
 
