@@ -31,7 +31,34 @@ A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true c
   - Focus-loss reporting (`?1004h`) to release held keys when switching windows, plus optional Win32 Input Mode (`-win32`).
 - **Adaptive Arcade Viewport** — Preserves an authentic arcade playfield aspect ratio across terminal sizes, framed by a 3-layer twinkling parallax starfield.
 
-## Getting Started
+## Install
+
+### Quick install (macOS & Linux)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ezjones/GOlaga/main/install.sh | sh
+golaga
+```
+
+You can override the destination or release tag with environment variables:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ezjones/GOlaga/main/install.sh | \
+  INSTALL_DIR="$HOME/.local/bin" VERSION="v0.1.0" sh
+```
+
+### With Go
+
+```sh
+go install github.com/ezjones/GOlaga/cmd/golaga@latest
+golaga
+```
+
+### Prebuilt binaries
+
+Download archives for Linux, macOS, and Windows (amd64 / arm64) from the [Releases](https://github.com/ezjones/GOlaga/releases/latest) page.
+
+## Build from Source
 
 ### Requirements
 
@@ -41,6 +68,8 @@ A terminal version of Galaga written in Go, running at 60 FPS with 24-bit true c
 ### Build and Run
 
 ```sh
+git clone https://github.com/ezjones/GOlaga.git
+cd GOlaga
 make build        # builds ./bin/golaga
 make run          # builds and launches GOlaga
 ```

@@ -68,9 +68,8 @@ func main() {
 	}
 
 	// Listen for terminal resize and termination signals.
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
+	winch, stopResize := watchResize()
+	defer stopResize()
 
 	sigQuit := make(chan os.Signal, 1)
 	signal.Notify(sigQuit, syscall.SIGINT, syscall.SIGTERM)
