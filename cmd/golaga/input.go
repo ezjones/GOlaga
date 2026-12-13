@@ -1,0 +1,721 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// KeyKind identifies logical game controls.
+type KeyKind uint8
+
+const (
+	KeyNone KeyKind = iota
+	KeyLeft
+	KeyRight
+	KeyUp
+	KeyDown
+	KeyFire
+	KeyEnter
+	KeyPause
+	KeyAutoFire
+	KeyRestart
+	KeyQuit
+	KeyMouseMove
+	KeyMouseFire
+	keyKindCount
+)
+
+func (k KeyKind) String() string {
+	switch k {
+	case KeyLeft:
+		return "LEFT"
+	case KeyRight:
+		return "RIGHT"
+	case KeyUp:
+		return "UP"
+	case KeyDown:
+		return "DOWN"
+	case KeyFire:
+		return "FIRE"
+	case KeyEnter:
+		return "ENTER"
+	case KeyPause:
+		return "PAUSE"
+	case KeyAutoFire:
+		return "AUTOFIRE"
+	case KeyRestart:
+		return "RESTART"
+	case KeyQuit:
+		return "QUIT"
+	case KeyMouseMove:
+		return "MOUSE_MOVE"
+	case KeyMouseFire:
+		return "MOUSE_FIRE"
+	default:
+		return "NONE"
+	}
+}
+
+// KeyPhase distinguishes press, repeat, release, and focus loss.
+type KeyPhase uint8
+
+const (
+	PhasePress KeyPhase = iota
+	PhaseRepeat
+	PhaseRelease
+	PhaseFocusOut
+)
+
+func (p KeyPhase) String() string {
+	switch p {
+	case PhasePress:
+		return "PRESS"
+	case PhaseRepeat:
+		return "REPEAT"
+	case PhaseRelease:
+		return "RELEASE"
+	case PhaseFocusOut:
+		return "FOCUS_OUT"
+	default:
+		return "?"
+	}
+}
+
+// InputProto identifies which keyboard protocol produced an event.
+type InputProto uint8
+
+const (
+	ProtoLegacy InputProto = iota
+	ProtoKitty
+	ProtoWin32
+)
+
+func (p InputProto) String() string {
+	switch p {
+	case ProtoKitty:
+		return "KITTY"
+	case ProtoWin32:
+		return "WIN32"
+	default:
+		return "STD"
+	}
+}
+
+// KeyEvent is one parsed keyboard or mouse event from stdin.
+type KeyEvent struct {
+	Kind   KeyKind
+	Phase  KeyPhase
+	Proto  InputProto
+	MouseX int    // 0-based terminal column (for KeyMouseMove / KeyMouseFire)
+	MouseY int    // 0-based terminal row
+	Raw    string // raw sequence for -debug-keys diagnostics
+}
+
+// InputState tracks active controls with:
+//   - True simultaneous key-down / key-up with SOCD "last-key-wins" when
+//     Kitty or Win32 Input Mode actually delivers PhaseRelease events
+//     (never assumed until a real release is observed!).
+//   - Crisp step-nudge fallback for standard terminals (zero 500ms repeat
+//     stutter and zero stuck keys when pressing/holding Left & Right).
+//   - Seamless SGR mouse movement & click-to-fire support.
+type InputState struct {
+	Proto InputProto
+
+	// Per-key exact state (only trusted once PhaseRelease is actually seen).
+	down       [keyKindCount]bool
+	hasRelease [keyKindCount]bool
+	lastDir    float64 // SOCD last-pressed direction (-1 or +1)
+
+	// Legacy fallback state (step-based target delta + hold repeat).
+	stepDelta   float64 // accumulated horizontal nudge in world units
+	fbFireUntil time.Time
+	fireQueued  bool
+
+	// Optional mouse control (activates on mouse move, yields on keyboard move).
+	mouseActive bool
+	mouseCol    int
+	mouseDown   bool
+}
+
+const (
+	legacyStepUnits = 2.8 // crisp world-unit nudge per key press/repeat in STD mode
+	fbFireHoldDur   = 180 * time.Millisecond
+)
+
+// Apply updates held state from an incoming event.
+func (in *InputState) Apply(ev KeyEvent, now time.Time) {
+	if ev.Phase == PhaseFocusOut {
+		in.Clear()
+		return
+	}
+	if ev.Proto != ProtoLegacy && in.Proto == ProtoLegacy {
+		in.Proto = ev.Proto
+	}
+	if ev.Kind == KeyNone || ev.Kind >= keyKindCount {
+		return
+	}
+
+	// Mouse events
+	switch ev.Kind {
+	case KeyMouseMove:
+		in.mouseActive = true
+		in.mouseCol = ev.MouseX
+		return
+	case KeyMouseFire:
+		in.mouseActive = true
+		in.mouseCol = ev.MouseX
+		if ev.Phase == PhaseRelease {
+			in.mouseDown = false
+		} else {
+			in.mouseDown = true
+			if ev.Phase == PhasePress {
+				in.fireQueued = true
+			}
+		}
+		return
+	}
+
+	if ev.Phase == PhaseRelease {
+		in.hasRelease[ev.Kind] = true
+		in.down[ev.Kind] = false
+		return
+	}
+
+	in.down[ev.Kind] = true
+
+	switch ev.Kind {
+	case KeyLeft:
+		in.mouseActive = false
+		in.lastDir = -1
+		if !in.hasExactMove() {
+			if in.stepDelta > 0 {
+				in.stepDelta = 0 // instant direction reversal
+			}
+			in.stepDelta -= legacyStepUnits
+			if in.stepDelta < -legacyStepUnits*2.2 {
+				in.stepDelta = -legacyStepUnits * 2.2
+			}
+		}
+	case KeyRight:
+		in.mouseActive = false
+		in.lastDir = 1
+		if !in.hasExactMove() {
+			if in.stepDelta < 0 {
+				in.stepDelta = 0 // instant direction reversal
+			}
+			in.stepDelta += legacyStepUnits
+			if in.stepDelta > legacyStepUnits*2.2 {
+				in.stepDelta = legacyStepUnits * 2.2
+			}
+		}
+	case KeyDown:
+		// Brake immediately.
+		in.stepDelta = 0
+		in.down[KeyLeft] = false
+		in.down[KeyRight] = false
+	case KeyFire:
+		in.fbFireUntil = now.Add(fbFireHoldDur)
+		if ev.Phase == PhasePress {
+			in.fireQueued = true
+		}
+	}
+}
+
+// hasExactMove reports whether BOTH Left and Right have confirmed real key-release events.
+func (in *InputState) hasExactMove() bool {
+	return in.hasRelease[KeyLeft] && in.hasRelease[KeyRight]
+}
+
+// MovePlayer updates playerX by dt using whichever input mode is active:
+//   - Mouse tracking (if user moved the mouse inside the terminal)
+//   - True key-down/key-up with SOCD last-key-wins (once real releases are confirmed)
+//   - Crisp step-nudge glide (in legacy STD mode — never freezes or sticks!)
+func (in *InputState) MovePlayer(playerX, dt, speed float64, vp viewport) float64 {
+	if in.mouseActive && vp.w > 1 {
+		targetX := (float64(in.mouseCol-vp.x) / float64(vp.w-1)) * worldW
+		diff := targetX - playerX
+		maxStep := speed * 2.2 * dt
+		if diff > maxStep {
+			return playerX + maxStep
+		}
+		if diff < -maxStep {
+			return playerX - maxStep
+		}
+		return targetX
+	}
+
+	if in.hasExactMove() {
+		dir := in.ExactMoveDir()
+		return playerX + dir*speed*dt
+	}
+
+	// Legacy STD mode: glide crisply through accumulated stepDelta, then stop cleanly.
+	if in.stepDelta == 0 {
+		return playerX
+	}
+	maxStep := speed * 1.45 * dt
+	if in.stepDelta > 0 {
+		if in.stepDelta <= maxStep {
+			dx := in.stepDelta
+			in.stepDelta = 0
+			return playerX + dx
+		}
+		in.stepDelta -= maxStep
+		return playerX + maxStep
+	}
+	if -in.stepDelta <= maxStep {
+		dx := in.stepDelta
+		in.stepDelta = 0
+		return playerX + dx
+	}
+	in.stepDelta += maxStep
+	return playerX - maxStep
+}
+
+// ExactMoveDir returns horizontal direction in {-1, 0, +1} using SOCD
+// last-key-wins so holding Left and Right together NEVER freezes the ship.
+func (in *InputState) ExactMoveDir() float64 {
+	left := in.down[KeyLeft]
+	right := in.down[KeyRight]
+	if left && right {
+		if in.lastDir != 0 {
+			return in.lastDir
+		}
+		return 1
+	}
+	if left {
+		return -1
+	}
+	if right {
+		return 1
+	}
+	return 0
+}
+
+// Firing reports whether the player is actively firing right now.
+func (in *InputState) Firing(now time.Time) bool {
+	if in.fireQueued {
+		in.fireQueued = false
+		return true
+	}
+	if in.mouseDown {
+		return true
+	}
+	if in.hasRelease[KeyFire] {
+		return in.down[KeyFire]
+	}
+	return !in.fbFireUntil.IsZero() && now.Before(in.fbFireUntil)
+}
+
+// Clear resets held keys (e.g., on pause, focus loss, or state transition).
+func (in *InputState) Clear() {
+	clear(in.down[:])
+	in.lastDir = 0
+	in.stepDelta = 0
+	in.fbFireUntil = time.Time{}
+	in.fireQueued = false
+	in.mouseDown = false
+}
+
+// keyParser maintains minimal state across reads so Win32 repeated KeyDown
+// events are properly classified as PhaseRepeat rather than repeated presses.
+type keyParser struct {
+	win32Down map[int]bool
+}
+
+func newKeyParser() *keyParser {
+	return &keyParser{win32Down: make(map[int]bool)}
+}
+
+// startInputReader reads raw terminal bytes and sends parsed KeyEvents.
+func startInputReader(r io.Reader) <-chan KeyEvent {
+	rawCh := make(chan []byte, 64)
+	go func() {
+		defer close(rawCh)
+		buf := make([]byte, 512)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				chunk := make([]byte, n)
+				copy(chunk, buf[:n])
+				rawCh <- chunk
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	out := make(chan KeyEvent, 128)
+	go func() {
+		defer close(out)
+		parser := newKeyParser()
+		var pending []byte
+		var escTimer *time.Timer
+		var escC <-chan time.Time
+
+		stopEscTimer := func() {
+			if escTimer != nil {
+				escTimer.Stop()
+				escTimer = nil
+				escC = nil
+			}
+		}
+
+		emit := func(evs []KeyEvent) {
+			for _, ev := range evs {
+				select {
+				case out <- ev:
+				default:
+				}
+			}
+		}
+
+		for {
+			select {
+			case chunk, ok := <-rawCh:
+				if !ok {
+					stopEscTimer()
+					if len(pending) > 0 {
+						evs, _ := parser.parse(pending, true)
+						emit(evs)
+					}
+					return
+				}
+				stopEscTimer()
+				pending = append(pending, chunk...)
+				evs, rem := parser.parse(pending, false)
+				emit(evs)
+				pending = append(pending[:0], rem...)
+				if len(pending) > 0 && pending[0] == 0x1b {
+					escTimer = time.NewTimer(25 * time.Millisecond)
+					escC = escTimer.C
+				}
+
+			case <-escC:
+				stopEscTimer()
+				if len(pending) > 0 {
+					evs, rem := parser.parse(pending, true)
+					emit(evs)
+					pending = append(pending[:0], rem...)
+				}
+			}
+		}
+	}()
+	return out
+}
+
+// parseKeys is a stateless convenience wrapper for tests.
+func parseKeys(data []byte) ([]KeyEvent, []byte) {
+	return newKeyParser().parse(data, false)
+}
+
+// parse decodes Legacy ANSI, Kitty CSI-u, Win32 Input Mode, and SGR Mouse sequences.
+func (p *keyParser) parse(data []byte, flushEsc bool) ([]KeyEvent, []byte) {
+	var out []KeyEvent
+	i := 0
+	for i < len(data) {
+		b := data[i]
+		if b != 0x1b {
+			if ev, ok := mapRune(rune(b), PhasePress, ProtoLegacy); ok {
+				ev.Raw = fmt.Sprintf("%q", string([]byte{b}))
+				out = append(out, ev)
+			}
+			i++
+			continue
+		}
+
+		if i+1 >= len(data) {
+			if flushEsc {
+				out = append(out, KeyEvent{Kind: KeyQuit, Phase: PhasePress, Proto: ProtoLegacy, Raw: "ESC"})
+				i++
+				continue
+			}
+			return out, data[i:]
+		}
+
+		next := data[i+1]
+		switch next {
+		case '[': // CSI sequence: ESC [ params final
+			j := i + 2
+			for j < len(data) && (data[j] < 0x40 || data[j] > 0x7e) {
+				j++
+			}
+			if j >= len(data) {
+				if flushEsc {
+					return out, nil
+				}
+				return out, data[i:]
+			}
+			params := string(data[i+2 : j])
+			final := data[j]
+			if ev, ok := p.parseCSI(params, final); ok {
+				ev.Raw = "ESC[" + params + string(final)
+				out = append(out, ev)
+			}
+			i = j + 1
+
+		case 'O': // SS3 arrow keys: ESC O A/B/C/D
+			if i+2 >= len(data) {
+				if flushEsc {
+					return out, nil
+				}
+				return out, data[i:]
+			}
+			if ev, ok := parseArrow(data[i+2], PhasePress, ProtoLegacy); ok {
+				ev.Raw = "ESCO" + string(data[i+2])
+				out = append(out, ev)
+			}
+			i += 3
+
+		default:
+			i += 2
+		}
+	}
+	return out, nil
+}
+
+func (p *keyParser) parseCSI(params string, final byte) (KeyEvent, bool) {
+	// Focus-in (\x1b[I) and Focus-out (\x1b[O)
+	if params == "" && final == 'O' {
+		return KeyEvent{Phase: PhaseFocusOut}, true
+	}
+	if params == "" && final == 'I' {
+		return KeyEvent{}, false
+	}
+
+	// SGR Mouse: ESC [ < Cb ; Cx ; Cy M/m
+	if strings.HasPrefix(params, "<") && (final == 'M' || final == 'm') {
+		return parseSGRMouse(params[1:], final)
+	}
+
+	// Ignore Kitty protocol query replies like \x1b[?11u or DA replies.
+	if strings.HasPrefix(params, "?") {
+		return KeyEvent{}, false
+	}
+
+	// Win32 Input Mode: CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
+	if final == '_' {
+		return p.parseWin32(params)
+	}
+
+	phase, hasEventType := parseEventType(params)
+	proto := ProtoLegacy
+	if hasEventType || final == 'u' {
+		proto = ProtoKitty
+	}
+
+	switch final {
+	case 'A', 'B', 'C', 'D':
+		return parseArrow(final, phase, proto)
+
+	case 'u': // Kitty keyboard protocol: keycode[:shifted][;modifiers[:event-type]]u
+		parts := strings.Split(params, ";")
+		if len(parts) == 0 || parts[0] == "" {
+			return KeyEvent{}, false
+		}
+		keyField := strings.SplitN(parts[0], ":", 2)[0]
+		code, err := strconv.Atoi(keyField)
+		if err != nil {
+			return KeyEvent{}, false
+		}
+		mods := 1
+		if len(parts) >= 2 && parts[1] != "" {
+			modField := strings.SplitN(parts[1], ":", 2)[0]
+			if m, err := strconv.Atoi(modField); err == nil {
+				mods = m
+			}
+		}
+		if (code == 'c' || code == 'C') && ((mods-1)&4 != 0) {
+			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty}, true
+		}
+		if code == 27 {
+			return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoKitty}, true
+		}
+		if code == 13 {
+			return KeyEvent{Kind: KeyEnter, Phase: phase, Proto: ProtoKitty}, true
+		}
+		return mapRune(rune(code), phase, ProtoKitty)
+	}
+	return KeyEvent{}, false
+}
+
+func parseSGRMouse(params string, final byte) (KeyEvent, bool) {
+	parts := strings.Split(params, ";")
+	if len(parts) != 3 {
+		return KeyEvent{}, false
+	}
+	cb, err1 := strconv.Atoi(parts[0])
+	cx, err2 := strconv.Atoi(parts[1])
+	cy, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return KeyEvent{}, false
+	}
+	// Convert 1-based terminal coordinates to 0-based cells.
+	x, y := cx-1, cy-1
+
+	// Ignore scroll wheel (cb & 64 != 0).
+	if cb&64 != 0 {
+		return KeyEvent{}, false
+	}
+	// Motion event (cb & 32 != 0): move fighter horizontally.
+	if cb&32 != 0 {
+		return KeyEvent{Kind: KeyMouseMove, Phase: PhasePress, MouseX: x, MouseY: y}, true
+	}
+	// Left mouse button (low 2 bits == 0).
+	if cb&3 == 0 {
+		phase := PhasePress
+		if final == 'm' {
+			phase = PhaseRelease
+		}
+		return KeyEvent{Kind: KeyMouseFire, Phase: phase, MouseX: x, MouseY: y}, true
+	}
+	return KeyEvent{}, false
+}
+
+// parseWin32 parses Microsoft ConPTY / WezTerm Win32 Input Mode:
+// CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
+func (p *keyParser) parseWin32(params string) (KeyEvent, bool) {
+	parts := strings.Split(params, ";")
+	getInt := func(idx, def int) int {
+		if idx >= len(parts) || parts[idx] == "" {
+			return def
+		}
+		v, err := strconv.Atoi(parts[idx])
+		if err != nil {
+			return def
+		}
+		return v
+	}
+
+	vk := getInt(0, 0)
+	uc := getInt(2, 0)
+	kd := getInt(3, 0)
+	cs := getInt(4, 0)
+
+	keyID := vk
+	if keyID == 0 {
+		keyID = -uc
+	}
+
+	var phase KeyPhase
+	if kd == 0 {
+		phase = PhaseRelease
+		delete(p.win32Down, keyID)
+	} else {
+		if p.win32Down[keyID] {
+			phase = PhaseRepeat
+		} else {
+			phase = PhasePress
+			p.win32Down[keyID] = true
+		}
+	}
+
+	if vk == 67 && (cs&(0x04|0x08)) != 0 {
+		return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoWin32}, true
+	}
+
+	switch vk {
+	case 37: // VK_LEFT
+		return KeyEvent{Kind: KeyLeft, Phase: phase, Proto: ProtoWin32}, true
+	case 39: // VK_RIGHT
+		return KeyEvent{Kind: KeyRight, Phase: phase, Proto: ProtoWin32}, true
+	case 38: // VK_UP
+		return KeyEvent{Kind: KeyUp, Phase: phase, Proto: ProtoWin32}, true
+	case 40: // VK_DOWN
+		return KeyEvent{Kind: KeyDown, Phase: phase, Proto: ProtoWin32}, true
+	case 32: // VK_SPACE
+		return KeyEvent{Kind: KeyFire, Phase: phase, Proto: ProtoWin32}, true
+	case 13: // VK_RETURN
+		return KeyEvent{Kind: KeyEnter, Phase: phase, Proto: ProtoWin32}, true
+	case 27: // VK_ESCAPE
+		return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoWin32}, true
+	case 'A', 'H':
+		return KeyEvent{Kind: KeyLeft, Phase: phase, Proto: ProtoWin32}, true
+	case 'D', 'L':
+		return KeyEvent{Kind: KeyRight, Phase: phase, Proto: ProtoWin32}, true
+	case 'W', 'K':
+		return KeyEvent{Kind: KeyUp, Phase: phase, Proto: ProtoWin32}, true
+	case 'S', 'J':
+		return KeyEvent{Kind: KeyDown, Phase: phase, Proto: ProtoWin32}, true
+	case 'Z', 'X':
+		return KeyEvent{Kind: KeyFire, Phase: phase, Proto: ProtoWin32}, true
+	case 'P':
+		return KeyEvent{Kind: KeyPause, Phase: phase, Proto: ProtoWin32}, true
+	case 'F':
+		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: ProtoWin32}, true
+	case 'R':
+		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: ProtoWin32}, true
+	case 'Q':
+		return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: ProtoWin32}, true
+	}
+
+	if uc > 0 {
+		return mapRune(rune(uc), phase, ProtoWin32)
+	}
+	return KeyEvent{}, false
+}
+
+func parseEventType(params string) (KeyPhase, bool) {
+	parts := strings.Split(params, ";")
+	if len(parts) < 2 {
+		return PhasePress, false
+	}
+	sub := strings.Split(parts[1], ":")
+	if len(sub) < 2 {
+		return PhasePress, false
+	}
+	switch sub[1] {
+	case "2":
+		return PhaseRepeat, true
+	case "3":
+		return PhaseRelease, true
+	default:
+		return PhasePress, true
+	}
+}
+
+func parseArrow(final byte, phase KeyPhase, proto InputProto) (KeyEvent, bool) {
+	switch final {
+	case 'D':
+		return KeyEvent{Kind: KeyLeft, Phase: phase, Proto: proto}, true
+	case 'C':
+		return KeyEvent{Kind: KeyRight, Phase: phase, Proto: proto}, true
+	case 'A':
+		return KeyEvent{Kind: KeyUp, Phase: phase, Proto: proto}, true
+	case 'B':
+		return KeyEvent{Kind: KeyDown, Phase: phase, Proto: proto}, true
+	default:
+		return KeyEvent{}, false
+	}
+}
+
+func mapRune(r rune, phase KeyPhase, proto InputProto) (KeyEvent, bool) {
+	switch r {
+	case 0x03, 'q', 'Q': // Ctrl+C or Q
+		return KeyEvent{Kind: KeyQuit, Phase: phase, Proto: proto}, true
+	case 'a', 'A', 'h', 'H':
+		return KeyEvent{Kind: KeyLeft, Phase: phase, Proto: proto}, true
+	case 'd', 'D', 'l', 'L':
+		return KeyEvent{Kind: KeyRight, Phase: phase, Proto: proto}, true
+	case 'w', 'W', 'k', 'K':
+		return KeyEvent{Kind: KeyUp, Phase: phase, Proto: proto}, true
+	case 's', 'S', 'j', 'J':
+		return KeyEvent{Kind: KeyDown, Phase: phase, Proto: proto}, true
+	case ' ', 'z', 'Z', 'x', 'X':
+		return KeyEvent{Kind: KeyFire, Phase: phase, Proto: proto}, true
+	case '\r', '\n':
+		return KeyEvent{Kind: KeyEnter, Phase: phase, Proto: proto}, true
+	case 'p', 'P':
+		return KeyEvent{Kind: KeyPause, Phase: phase, Proto: proto}, true
+	case 'f', 'F':
+		return KeyEvent{Kind: KeyAutoFire, Phase: phase, Proto: proto}, true
+	case 'r', 'R':
+		return KeyEvent{Kind: KeyRestart, Phase: phase, Proto: proto}, true
+	default:
+		return KeyEvent{}, false
+	}
+}

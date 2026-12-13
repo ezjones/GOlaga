@@ -1,0 +1,207 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/ezjones/GOlaga/internal/screen"
+)
+
+func TestParseKeysLegacyKittyAndWin32(t *testing.T) {
+	// Legacy left arrow, space, Kitty release for 'a' (97) & right arrow, Ctrl+C in Kitty,
+	// plus Win32 Input Mode: Left down, Left repeat, Left up, Space down, Space up, FocusOut.
+	raw := []byte("\x1b[D \x1b[97;1:3u\x1b[1;1:3C\x1b[99;5:1u\x1b[37;75;0;1;0;1_\x1b[37;75;0;1;0;1_\x1b[37;75;0;0;0;1_\x1b[32;57;32;1;0;1_\x1b[32;57;32;0;0;1_\x1b[O")
+	events, rem := parseKeys(raw)
+	if len(rem) != 0 {
+		t.Fatalf("expected no remainder, got %q", rem)
+	}
+	want := []KeyEvent{
+		{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoLegacy},
+		{Kind: KeyFire, Phase: PhasePress, Proto: ProtoLegacy},
+		{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty},
+		{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty},
+		{Kind: KeyQuit, Phase: PhasePress, Proto: ProtoKitty},
+		{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoWin32},
+		{Kind: KeyLeft, Phase: PhaseRepeat, Proto: ProtoWin32},
+		{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoWin32},
+		{Kind: KeyFire, Phase: PhasePress, Proto: ProtoWin32},
+		{Kind: KeyFire, Phase: PhaseRelease, Proto: ProtoWin32},
+		{Kind: KeyNone, Phase: PhaseFocusOut, Proto: ProtoLegacy},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("got %d events (%+v), want %d (%+v)", len(events), events, len(want), want)
+	}
+	for i := range want {
+		if events[i].Kind != want[i].Kind || events[i].Phase != want[i].Phase || events[i].Proto != want[i].Proto {
+			t.Errorf("event[%d] = %+v, want %+v", i, events[i], want[i])
+		}
+	}
+}
+
+func TestParseKeysPartialEscape(t *testing.T) {
+	events, rem := parseKeys([]byte("a\x1b[1;1:"))
+	if len(events) != 1 || events[0].Kind != KeyLeft {
+		t.Fatalf("unexpected events: %+v", events)
+	}
+	if string(rem) != "\x1b[1;1:" {
+		t.Fatalf("unexpected remainder: %q", rem)
+	}
+
+	// Trailing bare ESC must NOT immediately emit KeyQuit until flushEsc=true.
+	events, rem = parseKeys([]byte("\x1b"))
+	if len(events) != 0 || string(rem) != "\x1b" {
+		t.Fatalf("trailing bare ESC should wait, got events=%+v rem=%q", events, rem)
+	}
+
+	// SGR mouse move and click/release
+	events, rem = parseKeys([]byte("\x1b[<35;25;10M\x1b[<0;25;10M\x1b[<0;25;10m"))
+	if len(rem) != 0 || len(events) != 3 {
+		t.Fatalf("expected 3 mouse events, got %d (%+v)", len(events), events)
+	}
+	if events[0].Kind != KeyMouseMove || events[0].MouseX != 24 {
+		t.Errorf("unexpected mouse move: %+v", events[0])
+	}
+	if events[1].Kind != KeyMouseFire || events[1].Phase != PhasePress {
+		t.Errorf("unexpected mouse press: %+v", events[1])
+	}
+	if events[2].Kind != KeyMouseFire || events[2].Phase != PhaseRelease {
+		t.Errorf("unexpected mouse release: %+v", events[2])
+	}
+}
+
+func TestInputStateSOCDAndLegacyStep(t *testing.T) {
+	now := time.Now()
+	vp := viewport{x: 10, y: 2, w: 68, h: 36}
+
+	// Legacy mode: single tap nudges cleanly and stops; opposite tap reverses immediately.
+	var leg InputState
+	leg.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoLegacy}, now)
+	x := 34.0
+	for i := 0; i < 15; i++ {
+		x = leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp)
+	}
+	if x <= 34.0 || x > 38.0 {
+		t.Fatalf("expected crisp nudge right from 34, got %v", x)
+	}
+	// Further ticks without input must keep ship completely still (never stuck!).
+	x2 := leg.MovePlayer(x, 1.0/60.0, playerSpeed, vp)
+	if x2 != x {
+		t.Fatalf("ship kept sliding after nudge finished: %v -> %v", x, x2)
+	}
+
+	// Confirmed release mode: SOCD last-key-wins when BOTH Left and Right are held!
+	var socd InputState
+	// Confirm real releases for both directions first.
+	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+
+	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhasePress, Proto: ProtoKitty}, now)
+	if got := socd.ExactMoveDir(); got != -1 {
+		t.Fatalf("expected -1, got %v", got)
+	}
+	// Press Right while still holding Left -> MUST move Right (+1), never freeze at 0!
+	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhasePress, Proto: ProtoKitty}, now)
+	if got := socd.ExactMoveDir(); got != 1 {
+		t.Fatalf("expected SOCD last-key-wins +1 while holding both, got %v", got)
+	}
+	// Release Right while still holding Left -> smoothly resume Left (-1)!
+	socd.Apply(KeyEvent{Kind: KeyRight, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	if got := socd.ExactMoveDir(); got != -1 {
+		t.Fatalf("expected resume Left -1 after releasing Right, got %v", got)
+	}
+	socd.Apply(KeyEvent{Kind: KeyLeft, Phase: PhaseRelease, Proto: ProtoKitty}, now)
+	if got := socd.ExactMoveDir(); got != 0 {
+		t.Fatalf("expected 0 after releasing both, got %v", got)
+	}
+}
+
+func TestGameSimulationAndBossTwoHits(t *testing.T) {
+	g := NewGame(42)
+	var in InputState
+	now := time.Now()
+
+	if g.mode != modeTitle {
+		t.Fatalf("expected title mode, got %v", g.mode)
+	}
+	g.HandleEvent(KeyEvent{Kind: KeyEnter, Phase: PhasePress}, &in, now)
+	if g.mode != modeStageIntro {
+		t.Fatalf("expected stage intro, got %v", g.mode)
+	}
+
+	// Advance past stage intro and let enemies enter formation.
+	for i := 0; i < 450; i++ {
+		now = now.Add(tickDur)
+		g.Step(1.0/60.0, &in, now)
+	}
+	if g.mode != modePlaying {
+		t.Fatalf("expected playing mode, got %v", g.mode)
+	}
+	if len(g.enemies) == 0 {
+		t.Fatal("expected active enemies")
+	}
+
+	// Verify Boss takes 2 hits to destroy and increments score.
+	bossIdx := -1
+	for i := range g.enemies {
+		if g.enemies[i].kind == kindBoss {
+			bossIdx = i
+			break
+		}
+	}
+	if bossIdx < 0 {
+		t.Fatal("expected at least one boss")
+	}
+	bx, by := g.enemies[bossIdx].x, g.enemies[bossIdx].y
+	g.bullets = append(g.bullets, bullet{x: bx, y: by, vy: playerBulletV, player: true})
+	g.checkCollisions()
+	if g.enemies[bossIdx].hp != 1 {
+		t.Fatalf("expected boss HP to drop to 1 after first hit, got %d", g.enemies[bossIdx].hp)
+	}
+
+	g.bullets = append(g.bullets, bullet{x: bx, y: by, vy: playerBulletV, player: true})
+	g.checkCollisions()
+	if g.score < 400 {
+		t.Fatalf("expected at least 400 points for boss kill, got %d", g.score)
+	}
+}
+
+func TestRenderAllModesAndSizes(t *testing.T) {
+	styles := screen.NewStyles()
+	r := NewRenderer(styles)
+	g := NewGame(7)
+	var in InputState
+	now := time.Now()
+
+	sizes := [][2]int{{80, 24}, {120, 40}, {200, 55}, {30, 12}}
+	for _, sz := range sizes {
+		f1 := screen.NewFrame(styles, sz[0], sz[1])
+		r.Render(f1, g)
+		diff := screen.Diff(nil, f1)
+		if len(diff) == 0 {
+			t.Fatalf("expected non-empty ANSI output for %dx%d", sz[0], sz[1])
+		}
+	}
+
+	// Step into active play and verify incremental diff is much smaller than full frame.
+	g.StartNewGame()
+	for i := 0; i < 200; i++ {
+		now = now.Add(tickDur)
+		g.Step(1.0/60.0, &in, now)
+	}
+	fPrev := screen.NewFrame(styles, 120, 40)
+	r.Render(fPrev, g)
+	fullBytes := len(screen.Diff(nil, fPrev))
+
+	now = now.Add(tickDur)
+	g.Step(1.0/60.0, &in, now)
+	fNext := screen.NewFrame(styles, 120, 40)
+	r.Render(fNext, g)
+	deltaBytes := len(screen.Diff(fPrev, fNext))
+
+	if deltaBytes == 0 {
+		t.Fatal("expected non-zero delta between animated frames")
+	}
+	if deltaBytes >= fullBytes {
+		t.Fatalf("expected incremental diff (%d B) < full frame (%d B)", deltaBytes, fullBytes)
+	}
+}
